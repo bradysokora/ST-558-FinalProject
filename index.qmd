@@ -275,3 +275,107 @@ tree_best <- tree_fits |>
 
 tree_best
 ```
+
+## Random Forest
+
+### What a random forest is
+
+The big problem with a single tree is that it has **high variance**. If you took a slightly different sample of sales and grew a new tree, the splits could come out totally different, and so would the predictions. A random forest fixes that by growing a whole bunch of trees and averaging them.
+
+It builds on an idea called **bagging** (bootstrap aggregation):
+
+1. Take a bootstrap sample of the training data, meaning sample the same number of rows **with replacement**, so some rows show up more than once and some don't show up at all.
+2. Grow a big, deep tree on that sample. No pruning, since each tree is allowed to overfit on its own.
+3. Repeat that B times, for a few hundred trees.
+4. To predict a new property, run it through every tree and **average** the B predictions.
+
+Averaging a lot of noisy predictions cancels out a lot of the noise, so the variance drops way down compared to one tree, while each deep tree still keeps bias low.
+
+The catch with plain bagging is that the trees end up looking a lot alike. If one predictor is really strong, like `type` or `distance` here, almost every tree splits on it first, so the trees are **correlated**, and averaging correlated things doesn't reduce variance nearly as much.
+
+A random forest adds one more trick. At **every split** in every tree, it only lets the tree pick from a **random subset of `mtry` predictors** instead of all of them. Some trees never even get to use the strongest predictor near the top, so they have to find other structure in the data. That **decorrelates** the trees, and averaging less correlated trees cuts the variance even more.
+
+`mtry` is the main tuning parameter:
+
+* Small `mtry` means very different, less correlated trees, but each one is weaker.
+* `mtry` equal to the total number of predictors means every split can see everything, which is just bagging.
+
+Compared to a basic tree, a random forest almost always predicts better, but you give up interpretability. You can't draw a forest of 300 trees on one page like you can with a single tree. You can still get variable importance out of it to see which predictors matter most.
+
+### Fitting the random forest
+
+After the dummy step there are 7 predictor columns (`type` turns into 2 dummies), so I'm tuning `mtry` across every value from 1 to 7. I'm using 300 trees, which is plenty for things to settle down, and the `ranger` engine with impurity importance so I can look at variable importance later.
+
+```{r}
+#| label: rf-spec
+
+rf_spec <- rand_forest(
+  mtry  = tune(),
+  trees = 300
+) |>
+  set_engine("ranger", importance = "impurity") |>
+  set_mode("regression")
+
+rf_wkf <- workflow() |>
+  add_recipe(melb_rec) |>
+  add_model(rf_spec)
+```
+
+My grid is just each `mtry` value from 1 to 7.
+
+```{r}
+#| label: rf-grid
+
+rf_grid <- tibble(mtry = 1:7)
+
+rf_grid
+```
+
+```{r}
+#| label: rf-tune
+
+rf_fits <- rf_wkf |>
+  tune_grid(
+    resamples = melb_folds,
+    grid      = rf_grid,
+    metrics   = melb_metrics
+  )
+```
+
+How CV RMSE changes with `mtry`:
+
+```{r}
+#| label: rf-tune-plot
+
+rf_fits |>
+  collect_metrics() |>
+  filter(.metric == "rmse") |>
+  ggplot(aes(x = mtry, y = mean)) +
+  geom_line() +
+  geom_point(size = 2) +
+  scale_x_continuous(breaks = 1:7) +
+  scale_y_continuous(labels = scales::label_comma()) +
+  labs(title = "Random Forest Tuning Results",
+       x = "mtry (predictors tried at each split)",
+       y = "5 Fold CV RMSE")
+```
+
+The top 5 by RMSE:
+
+```{r}
+#| label: rf-show-best
+
+rf_fits |>
+  show_best(metric = "rmse", n = 5)
+```
+
+Grabbing the best `mtry` for the final comparison.
+
+```{r}
+#| label: rf-best
+
+rf_best <- rf_fits |>
+  select_best(metric = "rmse")
+
+rf_best
+```

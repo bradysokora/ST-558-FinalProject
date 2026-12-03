@@ -162,6 +162,11 @@ window.Quarto = {
   <li><a href="#what-a-regression-tree-is" id="toc-what-a-regression-tree-is" class="nav-link" data-scroll-target="#what-a-regression-tree-is">What a regression tree is</a></li>
   <li><a href="#fitting-the-tree" id="toc-fitting-the-tree" class="nav-link" data-scroll-target="#fitting-the-tree">Fitting the tree</a></li>
   </ul></li>
+  <li><a href="#random-forest" id="toc-random-forest" class="nav-link" data-scroll-target="#random-forest">Random Forest</a>
+  <ul class="collapse">
+  <li><a href="#what-a-random-forest-is" id="toc-what-a-random-forest-is" class="nav-link" data-scroll-target="#what-a-random-forest-is">What a random forest is</a></li>
+  <li><a href="#fitting-the-random-forest" id="toc-fitting-the-random-forest" class="nav-link" data-scroll-target="#fitting-the-random-forest">Fitting the random forest</a></li>
+  </ul></li>
   </ul>
 </nav>
     </div>
@@ -578,6 +583,120 @@ window.Quarto = {
   cost_complexity tree_depth .config         
             &lt;dbl&gt;      &lt;int&gt; &lt;chr&gt;           
 1     0.000000720         10 pre0_mod23_post0</code></pre>
+</div>
+</div>
+</section>
+</section>
+<section id="random-forest" class="level2">
+<h2 class="anchored" data-anchor-id="random-forest">Random Forest</h2>
+<section id="what-a-random-forest-is" class="level3">
+<h3 class="anchored" data-anchor-id="what-a-random-forest-is">What a random forest is</h3>
+<p>The big problem with a single tree is that it has <strong>high variance</strong>. If you took a slightly different sample of sales and grew a new tree, the splits could come out totally different, and so would the predictions. A random forest fixes that by growing a whole bunch of trees and averaging them.</p>
+<p>It builds on an idea called <strong>bagging</strong> (bootstrap aggregation):</p>
+<ol type="1">
+<li>Take a bootstrap sample of the training data, meaning sample the same number of rows <strong>with replacement</strong>, so some rows show up more than once and some don’t show up at all.</li>
+<li>Grow a big, deep tree on that sample. No pruning, since each tree is allowed to overfit on its own.</li>
+<li>Repeat that B times, for a few hundred trees.</li>
+<li>To predict a new property, run it through every tree and <strong>average</strong> the B predictions.</li>
+</ol>
+<p>Averaging a lot of noisy predictions cancels out a lot of the noise, so the variance drops way down compared to one tree, while each deep tree still keeps bias low.</p>
+<p>The catch with plain bagging is that the trees end up looking a lot alike. If one predictor is really strong, like <code>type</code> or <code>distance</code> here, almost every tree splits on it first, so the trees are <strong>correlated</strong>, and averaging correlated things doesn’t reduce variance nearly as much.</p>
+<p>A random forest adds one more trick. At <strong>every split</strong> in every tree, it only lets the tree pick from a <strong>random subset of <code>mtry</code> predictors</strong> instead of all of them. Some trees never even get to use the strongest predictor near the top, so they have to find other structure in the data. That <strong>decorrelates</strong> the trees, and averaging less correlated trees cuts the variance even more.</p>
+<p><code>mtry</code> is the main tuning parameter:</p>
+<ul>
+<li>Small <code>mtry</code> means very different, less correlated trees, but each one is weaker.</li>
+<li><code>mtry</code> equal to the total number of predictors means every split can see everything, which is just bagging.</li>
+</ul>
+<p>Compared to a basic tree, a random forest almost always predicts better, but you give up interpretability. You can’t draw a forest of 300 trees on one page like you can with a single tree. You can still get variable importance out of it to see which predictors matter most.</p>
+</section>
+<section id="fitting-the-random-forest" class="level3">
+<h3 class="anchored" data-anchor-id="fitting-the-random-forest">Fitting the random forest</h3>
+<p>After the dummy step there are 7 predictor columns (<code>type</code> turns into 2 dummies), so I’m tuning <code>mtry</code> across every value from 1 to 7. I’m using 300 trees, which is plenty for things to settle down, and the <code>ranger</code> engine with impurity importance so I can look at variable importance later.</p>
+<div class="cell">
+<div class="code-copy-outer-scaffold"><div class="sourceCode cell-code" id="cb27"><pre class="sourceCode r code-with-copy"><code class="sourceCode r"><span id="cb27-1"><a href="#cb27-1" aria-hidden="true" tabindex="-1"></a>rf_spec <span class="ot">&lt;-</span> <span class="fu">rand_forest</span>(</span>
+<span id="cb27-2"><a href="#cb27-2" aria-hidden="true" tabindex="-1"></a>  <span class="at">mtry  =</span> <span class="fu">tune</span>(),</span>
+<span id="cb27-3"><a href="#cb27-3" aria-hidden="true" tabindex="-1"></a>  <span class="at">trees =</span> <span class="dv">300</span></span>
+<span id="cb27-4"><a href="#cb27-4" aria-hidden="true" tabindex="-1"></a>) <span class="sc">|&gt;</span></span>
+<span id="cb27-5"><a href="#cb27-5" aria-hidden="true" tabindex="-1"></a>  <span class="fu">set_engine</span>(<span class="st">"ranger"</span>, <span class="at">importance =</span> <span class="st">"impurity"</span>) <span class="sc">|&gt;</span></span>
+<span id="cb27-6"><a href="#cb27-6" aria-hidden="true" tabindex="-1"></a>  <span class="fu">set_mode</span>(<span class="st">"regression"</span>)</span>
+<span id="cb27-7"><a href="#cb27-7" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb27-8"><a href="#cb27-8" aria-hidden="true" tabindex="-1"></a>rf_wkf <span class="ot">&lt;-</span> <span class="fu">workflow</span>() <span class="sc">|&gt;</span></span>
+<span id="cb27-9"><a href="#cb27-9" aria-hidden="true" tabindex="-1"></a>  <span class="fu">add_recipe</span>(melb_rec) <span class="sc">|&gt;</span></span>
+<span id="cb27-10"><a href="#cb27-10" aria-hidden="true" tabindex="-1"></a>  <span class="fu">add_model</span>(rf_spec)</span></code></pre></div><button title="Copy to Clipboard" class="code-copy-button"><i class="bi"></i></button></div>
+</div>
+<p>My grid is just each <code>mtry</code> value from 1 to 7.</p>
+<div class="cell">
+<div class="code-copy-outer-scaffold"><div class="sourceCode cell-code" id="cb28"><pre class="sourceCode r code-with-copy"><code class="sourceCode r"><span id="cb28-1"><a href="#cb28-1" aria-hidden="true" tabindex="-1"></a>rf_grid <span class="ot">&lt;-</span> <span class="fu">tibble</span>(<span class="at">mtry =</span> <span class="dv">1</span><span class="sc">:</span><span class="dv">7</span>)</span>
+<span id="cb28-2"><a href="#cb28-2" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb28-3"><a href="#cb28-3" aria-hidden="true" tabindex="-1"></a>rf_grid</span></code></pre></div><button title="Copy to Clipboard" class="code-copy-button"><i class="bi"></i></button></div>
+<div class="cell-output cell-output-stdout">
+<pre><code># A tibble: 7 × 1
+   mtry
+  &lt;int&gt;
+1     1
+2     2
+3     3
+4     4
+5     5
+6     6
+7     7</code></pre>
+</div>
+</div>
+<div class="cell">
+<div class="code-copy-outer-scaffold"><div class="sourceCode cell-code" id="cb30"><pre class="sourceCode r code-with-copy"><code class="sourceCode r"><span id="cb30-1"><a href="#cb30-1" aria-hidden="true" tabindex="-1"></a>rf_fits <span class="ot">&lt;-</span> rf_wkf <span class="sc">|&gt;</span></span>
+<span id="cb30-2"><a href="#cb30-2" aria-hidden="true" tabindex="-1"></a>  <span class="fu">tune_grid</span>(</span>
+<span id="cb30-3"><a href="#cb30-3" aria-hidden="true" tabindex="-1"></a>    <span class="at">resamples =</span> melb_folds,</span>
+<span id="cb30-4"><a href="#cb30-4" aria-hidden="true" tabindex="-1"></a>    <span class="at">grid      =</span> rf_grid,</span>
+<span id="cb30-5"><a href="#cb30-5" aria-hidden="true" tabindex="-1"></a>    <span class="at">metrics   =</span> melb_metrics</span>
+<span id="cb30-6"><a href="#cb30-6" aria-hidden="true" tabindex="-1"></a>  )</span></code></pre></div><button title="Copy to Clipboard" class="code-copy-button"><i class="bi"></i></button></div>
+</div>
+<p>How CV RMSE changes with <code>mtry</code>:</p>
+<div class="cell">
+<div class="code-copy-outer-scaffold"><div class="sourceCode cell-code" id="cb31"><pre class="sourceCode r code-with-copy"><code class="sourceCode r"><span id="cb31-1"><a href="#cb31-1" aria-hidden="true" tabindex="-1"></a>rf_fits <span class="sc">|&gt;</span></span>
+<span id="cb31-2"><a href="#cb31-2" aria-hidden="true" tabindex="-1"></a>  <span class="fu">collect_metrics</span>() <span class="sc">|&gt;</span></span>
+<span id="cb31-3"><a href="#cb31-3" aria-hidden="true" tabindex="-1"></a>  <span class="fu">filter</span>(.metric <span class="sc">==</span> <span class="st">"rmse"</span>) <span class="sc">|&gt;</span></span>
+<span id="cb31-4"><a href="#cb31-4" aria-hidden="true" tabindex="-1"></a>  <span class="fu">ggplot</span>(<span class="fu">aes</span>(<span class="at">x =</span> mtry, <span class="at">y =</span> mean)) <span class="sc">+</span></span>
+<span id="cb31-5"><a href="#cb31-5" aria-hidden="true" tabindex="-1"></a>  <span class="fu">geom_line</span>() <span class="sc">+</span></span>
+<span id="cb31-6"><a href="#cb31-6" aria-hidden="true" tabindex="-1"></a>  <span class="fu">geom_point</span>(<span class="at">size =</span> <span class="dv">2</span>) <span class="sc">+</span></span>
+<span id="cb31-7"><a href="#cb31-7" aria-hidden="true" tabindex="-1"></a>  <span class="fu">scale_x_continuous</span>(<span class="at">breaks =</span> <span class="dv">1</span><span class="sc">:</span><span class="dv">7</span>) <span class="sc">+</span></span>
+<span id="cb31-8"><a href="#cb31-8" aria-hidden="true" tabindex="-1"></a>  <span class="fu">scale_y_continuous</span>(<span class="at">labels =</span> scales<span class="sc">::</span><span class="fu">label_comma</span>()) <span class="sc">+</span></span>
+<span id="cb31-9"><a href="#cb31-9" aria-hidden="true" tabindex="-1"></a>  <span class="fu">labs</span>(<span class="at">title =</span> <span class="st">"Random Forest Tuning Results"</span>,</span>
+<span id="cb31-10"><a href="#cb31-10" aria-hidden="true" tabindex="-1"></a>       <span class="at">x =</span> <span class="st">"mtry (predictors tried at each split)"</span>,</span>
+<span id="cb31-11"><a href="#cb31-11" aria-hidden="true" tabindex="-1"></a>       <span class="at">y =</span> <span class="st">"5 Fold CV RMSE"</span>)</span></code></pre></div><button title="Copy to Clipboard" class="code-copy-button"><i class="bi"></i></button></div>
+<div class="cell-output-display">
+<div>
+<figure class="figure">
+<p><img src="index_files/figure-html/rf-tune-plot-1.png" class="img-fluid figure-img" width="672"></p>
+</figure>
+</div>
+</div>
+</div>
+<p>The top 5 by RMSE:</p>
+<div class="cell">
+<div class="code-copy-outer-scaffold"><div class="sourceCode cell-code" id="cb32"><pre class="sourceCode r code-with-copy"><code class="sourceCode r"><span id="cb32-1"><a href="#cb32-1" aria-hidden="true" tabindex="-1"></a>rf_fits <span class="sc">|&gt;</span></span>
+<span id="cb32-2"><a href="#cb32-2" aria-hidden="true" tabindex="-1"></a>  <span class="fu">show_best</span>(<span class="at">metric =</span> <span class="st">"rmse"</span>, <span class="at">n =</span> <span class="dv">5</span>)</span></code></pre></div><button title="Copy to Clipboard" class="code-copy-button"><i class="bi"></i></button></div>
+<div class="cell-output cell-output-stdout">
+<pre><code># A tibble: 5 × 7
+   mtry .metric .estimator    mean     n std_err .config        
+  &lt;int&gt; &lt;chr&gt;   &lt;chr&gt;        &lt;dbl&gt; &lt;int&gt;   &lt;dbl&gt; &lt;chr&gt;          
+1     4 rmse    standard   387707.     5   6413. pre0_mod4_post0
+2     3 rmse    standard   389174.     5   7895. pre0_mod3_post0
+3     5 rmse    standard   390475.     5   5481. pre0_mod5_post0
+4     6 rmse    standard   393159.     5   5320. pre0_mod6_post0
+5     7 rmse    standard   395372.     5   5195. pre0_mod7_post0</code></pre>
+</div>
+</div>
+<p>Grabbing the best <code>mtry</code> for the final comparison.</p>
+<div class="cell">
+<div class="code-copy-outer-scaffold"><div class="sourceCode cell-code" id="cb34"><pre class="sourceCode r code-with-copy"><code class="sourceCode r"><span id="cb34-1"><a href="#cb34-1" aria-hidden="true" tabindex="-1"></a>rf_best <span class="ot">&lt;-</span> rf_fits <span class="sc">|&gt;</span></span>
+<span id="cb34-2"><a href="#cb34-2" aria-hidden="true" tabindex="-1"></a>  <span class="fu">select_best</span>(<span class="at">metric =</span> <span class="st">"rmse"</span>)</span>
+<span id="cb34-3"><a href="#cb34-3" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb34-4"><a href="#cb34-4" aria-hidden="true" tabindex="-1"></a>rf_best</span></code></pre></div><button title="Copy to Clipboard" class="code-copy-button"><i class="bi"></i></button></div>
+<div class="cell-output cell-output-stdout">
+<pre><code># A tibble: 1 × 2
+   mtry .config        
+  &lt;int&gt; &lt;chr&gt;          
+1     4 pre0_mod4_post0</code></pre>
 </div>
 </div>
 
