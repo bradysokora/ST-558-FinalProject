@@ -164,3 +164,114 @@ I'll still look at R squared alongside it, but RMSE is what decides the best mod
 
 melb_metrics <- metric_set(rmse, rsq)
 ```
+
+## Regression Tree
+
+### What a regression tree is
+
+A regression tree predicts a numeric response by splitting the predictor space into a bunch of boxes and predicting the same value for everything that lands in a box. That value is just the average response of the training observations in that box.
+
+The splits get picked one at a time, which is called **recursive binary splitting**:
+
+1. Start with all the training data in one big group.
+2. Look at every predictor and every possible cutoff, like `distance < 12` or `type = Unit`, and find the single split that drops the residual sum of squares the most.
+3. Split the data into those two groups.
+4. Repeat inside each new group, and keep going until some stopping rule kicks in, like a max depth or too few observations left in a node.
+
+It's a **greedy** algorithm. It picks the best split right now and never goes back to check whether a different early split would have led to a better tree overall.
+
+To predict a new property you just drop it down the tree, follow the splits until you land in a final node (a leaf), and predict the average price of the training sales in that leaf.
+
+Trees are nice because they're easy to read and explain, they handle numeric and categorical predictors together, and they pick up interactions on their own. For example, distance might matter a lot for houses but not much for units, and a tree can split on type first and then on distance only down the house branch.
+
+The downside is that a tree grown all the way out **overfits** badly. It memorizes the training data, and a small change in the data can give you a totally different tree. So trees have tuning parameters that control how big they get:
+
+* `cost_complexity` is a penalty on the number of leaves. Bigger values prune the tree back to fewer leaves, so you get a simpler model with less overfitting but maybe more bias.
+* `tree_depth` is the max number of splits from the top of the tree down to a leaf.
+
+I'm tuning both with 5 fold CV to find the size that predicts best on new data.
+
+### Fitting the tree
+
+Setting up the model with both parameters marked for tuning, then putting it in a workflow with the recipe.
+
+```{r}
+#| label: tree-spec
+
+tree_spec <- decision_tree(
+  cost_complexity = tune(),
+  tree_depth      = tune(),
+  min_n           = 20
+) |>
+  set_engine("rpart") |>
+  set_mode("regression")
+
+tree_wkf <- workflow() |>
+  add_recipe(melb_rec) |>
+  add_model(tree_spec)
+```
+
+My own grid of tuning values. That's 8 values of cost complexity and 6 depths from 2 to 12, so 48 combos total, each fit 5 times.
+
+```{r}
+#| label: tree-grid
+
+tree_grid <- grid_regular(
+  cost_complexity(),
+  tree_depth(range = c(2, 12)),
+  levels = c(cost_complexity = 8, tree_depth = 6)
+)
+
+tree_grid
+```
+
+```{r}
+#| label: tree-tune
+
+tree_fits <- tree_wkf |>
+  tune_grid(
+    resamples = melb_folds,
+    grid      = tree_grid,
+    metrics   = melb_metrics
+  )
+```
+
+Here's how CV RMSE changes across the grid. Each line is a different depth.
+
+```{r}
+#| label: tree-tune-plot
+
+tree_fits |>
+  collect_metrics() |>
+  filter(.metric == "rmse") |>
+  mutate(tree_depth = factor(tree_depth)) |>
+  ggplot(aes(x = cost_complexity, y = mean, color = tree_depth)) +
+  geom_line() +
+  geom_point() +
+  scale_x_log10() +
+  scale_y_continuous(labels = scales::label_comma()) +
+  labs(title = "Regression Tree Tuning Results",
+       x = "Cost Complexity (log scale)",
+       y = "5 Fold CV RMSE",
+       color = "Tree Depth")
+```
+
+The top 5 combos by RMSE:
+
+```{r}
+#| label: tree-show-best
+
+tree_fits |>
+  show_best(metric = "rmse", n = 5)
+```
+
+Grabbing the best one to use in the final comparison.
+
+```{r}
+#| label: tree-best
+
+tree_best <- tree_fits |>
+  select_best(metric = "rmse")
+
+tree_best
+```
