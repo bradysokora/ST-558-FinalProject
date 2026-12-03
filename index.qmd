@@ -379,3 +379,135 @@ rf_best <- rf_fits |>
 
 rf_best
 ```
+
+## Final Model Selection
+
+### Fitting the best of each on the test set
+
+Now I lock in the best tuning values for each model with `finalize_workflow()`. Then `last_fit()` fits each one on the **full training set** and scores it on the **test set** in one go. This is the first time either model has touched the test data.
+
+```{r}
+#| label: final-workflows
+
+tree_final_wkf <- tree_wkf |>
+  finalize_workflow(tree_best)
+
+rf_final_wkf <- rf_wkf |>
+  finalize_workflow(rf_best)
+```
+
+```{r}
+#| label: last-fits
+
+tree_last_fit <- tree_final_wkf |>
+  last_fit(melb_split, metrics = melb_metrics)
+
+rf_last_fit <- rf_final_wkf |>
+  last_fit(melb_split, metrics = melb_metrics)
+```
+
+### Comparing them
+
+Putting both sets of test metrics side by side.
+
+```{r}
+#| label: compare
+
+test_comparison <- bind_rows(
+  tree_last_fit |> collect_metrics() |> mutate(model = "Regression Tree"),
+  rf_last_fit   |> collect_metrics() |> mutate(model = "Random Forest")
+) |>
+  select(model, .metric, .estimate) |>
+  pivot_wider(names_from = .metric, values_from = .estimate) |>
+  arrange(rmse)
+
+test_comparison |>
+  knitr::kable(digits = 3,
+               format.args = list(big.mark = ","),
+               col.names = c("Model", "Test RMSE", "Test R Squared"),
+               caption = "Best Model from Each Family on the Test Set")
+```
+
+Picking the winner as whichever has the lower test RMSE.
+
+```{r}
+#| label: pick-winner
+
+winner <- test_comparison |>
+  slice_min(rmse, n = 1) |>
+  pull(model)
+
+winner_rmse <- test_comparison |>
+  slice_min(rmse, n = 1) |>
+  pull(rmse)
+
+winner
+```
+
+A plot of predicted vs actual price on the test set for both models. Points on the dashed line are perfect predictions.
+
+```{r}
+#| label: pred-vs-actual
+
+bind_rows(
+  tree_last_fit |> collect_predictions() |> mutate(model = "Regression Tree"),
+  rf_last_fit   |> collect_predictions() |> mutate(model = "Random Forest")
+) |>
+  ggplot(aes(x = price, y = .pred)) +
+  geom_point(alpha = 0.2) +
+  geom_abline(linetype = "dashed", color = "red") +
+  facet_wrap(~ model) +
+  scale_x_continuous(labels = scales::label_comma()) +
+  scale_y_continuous(labels = scales::label_comma()) +
+  labs(title = "Predicted vs Actual Sale Price on the Test Set",
+       x = "Actual Price (AUD)",
+       y = "Predicted Price (AUD)")
+```
+
+### And the winner is...
+
+The overall winner is the **`r winner`**, with a test RMSE of about **$`r format(round(winner_rmse), big.mark = ",")`**. That lines up with what I'd expect. A single tree has to commit to one set of splits, so its predictions come in big chunky steps, while the random forest averages hundreds of decorrelated trees and gives smoother, more stable predictions. You can see that in the plot above, where the single tree's predictions stack up in horizontal bands.
+
+The error is still pretty big in dollar terms. That makes sense, since I'm only using 6 predictors and house prices depend on a lot of stuff that isn't in here, like the condition of the house, the exact suburb, and the market at the time of the sale. The really expensive houses in the long right tail are also where most of the big misses happen.
+
+### Fitting the winner to the full data set
+
+Last step is to refit the winning workflow on **all** the data, training and test together. This is the model that goes into the API.
+
+```{r}
+#| label: final-fit
+
+final_wkf <- if (winner == "Random Forest") rf_final_wkf else tree_final_wkf
+
+final_model <- final_wkf |>
+  fit(data = model_data)
+
+final_model
+```
+
+The tuning values the API needs to use:
+
+```{r}
+#| label: final-params
+
+if (winner == "Random Forest") rf_best else tree_best
+```
+
+If the winner is the random forest, here's which predictors ended up mattering most.
+
+```{r}
+#| label: var-importance
+
+if (winner == "Random Forest") {
+  final_model |>
+    extract_fit_engine() |>
+    pluck("variable.importance") |>
+    enframe(name = "variable", value = "importance") |>
+    ggplot(aes(x = reorder(variable, importance), y = importance)) +
+    geom_col() +
+    coord_flip() +
+    labs(title = "Random Forest Variable Importance (Impurity)",
+         x = NULL,
+         y = "Importance")
+}
+```
