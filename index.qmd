@@ -1,6 +1,101 @@
 ---
 title: "Predicting Melbourne Housing Prices"
 author: "Brady Sokora"
+format: html
+execute:
+  warning: false
+  message: false
 ---
 
-Modeling vignette coming soon.
+## Introduction
+
+For this project I'm going back to the Melbourne Housing Snapshot data I used in Project 2. Each row is one property sale in Melbourne, Australia from 2016 and 2017. The data came from Kaggle: <https://www.kaggle.com/datasets/dansbecker/melbourne-housing-snapshot>.
+
+In Project 2 I built a Shiny app to explore this data. This time the goal is to actually predict something with it. I'm going to predict the **sale price** of a property, since that's the variable people care about most, and it's numeric so this is a regression problem.
+
+The predictors I'm using are:
+
+| Variable | Type | What it is |
+|---|---|---|
+| `rooms` | numeric | number of rooms |
+| `bathrooms` | numeric | number of bathrooms |
+| `distance` | numeric | distance from the Melbourne CBD in km |
+| `land_size` | numeric | land size in square meters |
+| `type` | categorical | House, Townhouse, or Unit |
+| `region_group` | categorical | Metro or Regional (collapsed from the 8 regions) |
+
+I picked these because the Project 2 exploration showed price moves a lot with property type, size, and how far out from the city a place is. I left out building area and year built because a big chunk of those values are missing.
+
+I'll fit two kinds of models, a regression tree and a random forest, tune each one with 5 fold cross validation, compare the best of each on a test set, and then pick an overall winner. That winner is the model that goes into the API.
+
+## Reading in the data
+
+All the reading and cleaning lives in `helpers.R` so this file and the API both see the data exactly the same way. `read_melb_data()` reads the csv, renames the columns to snake case, spells out the property type letters, and builds the Metro vs Regional grouping. `prep_model_data()` keeps just price and the 6 predictors and drops any rows with missing values.
+
+```{r}
+#| label: setup
+
+library(tidyverse)
+library(tidymodels)
+
+source("helpers.R")
+```
+
+```{r}
+#| label: read-data
+
+housing <- read_melb_data()
+model_data <- prep_model_data(housing)
+
+model_data
+```
+
+Nothing ended up getting dropped, since none of these 7 columns have missing values.
+
+```{r}
+#| label: dims
+
+dim(model_data)
+```
+
+## A quick look at the data
+
+A couple of summaries just to see what I'm working with before modeling. Price is in Australian dollars.
+
+```{r}
+#| label: price-summary
+
+model_data |>
+  summarize(
+    mean_price   = mean(price),
+    median_price = median(price),
+    sd_price     = sd(price),
+    min_price    = min(price),
+    max_price    = max(price)
+  ) |>
+  knitr::kable(format.args = list(big.mark = ","),
+               caption = "Summary of Sale Price")
+```
+
+```{r}
+#| label: type-region-table
+
+model_data |>
+  count(type, region_group) |>
+  pivot_wider(names_from = region_group, values_from = n) |>
+  knitr::kable(caption = "Number of Sales by Property Type and Region Group")
+```
+
+```{r}
+#| label: price-plot
+
+ggplot(model_data, aes(x = price, fill = type)) +
+  geom_histogram(bins = 50, alpha = 0.7) +
+  scale_x_continuous(labels = scales::label_comma()) +
+  labs(title = "Distribution of Sale Price by Property Type",
+       x = "Sale Price (AUD)",
+       y = "Count",
+       fill = "Property Type")
+```
+
+Price is right skewed, with a long tail of really expensive houses, and units sit way lower than houses. Trees handle skew and weird shapes like this fine since they just split the data into groups, so I'm leaving price as is.
