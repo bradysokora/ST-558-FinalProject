@@ -1,0 +1,11 @@
+project:
+  type: website
+  output-dir: docs
+
+website:
+  title: "Melbourne Housing Price Models"
+
+format:
+  html:
+    theme: cosmo
+    toc: true

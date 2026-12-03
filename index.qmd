@@ -1,0 +1,6 @@
+---
+title: "Predicting Melbourne Housing Prices"
+author: "Brady Sokora"
+---
+
+Modeling vignette coming soon.
