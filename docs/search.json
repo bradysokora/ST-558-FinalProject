@@ -26,5 +26,33 @@
     "title": "Predicting Melbourne Housing Prices",
     "section": "A quick look at the data",
     "text": "A quick look at the data\nA couple of summaries just to see what I’m working with before modeling. Price is in Australian dollars.\n\nmodel_data |&gt;\n  summarize(\n    mean_price   = mean(price),\n    median_price = median(price),\n    sd_price     = sd(price),\n    min_price    = min(price),\n    max_price    = max(price)\n  ) |&gt;\n  knitr::kable(format.args = list(big.mark = \",\"),\n               caption = \"Summary of Sale Price\")\n\n\nSummary of Sale Price\n\n\nmean_price\nmedian_price\nsd_price\nmin_price\nmax_price\n\n\n\n\n1,075,684\n903,000\n639,310.7\n85,000\n9e+06\n\n\n\n\n\n\nmodel_data |&gt;\n  count(type, region_group) |&gt;\n  pivot_wider(names_from = region_group, values_from = n) |&gt;\n  knitr::kable(caption = \"Number of Sales by Property Type and Region Group\")\n\n\nNumber of Sales by Property Type and Region Group\n\n\ntype\nMetro\nRegional\n\n\n\n\nHouse\n9326\n123\n\n\nTownhouse\n1114\nNA\n\n\nUnit\n3014\n3\n\n\n\n\n\n\nggplot(model_data, aes(x = price, fill = type)) +\n  geom_histogram(bins = 50, alpha = 0.7) +\n  scale_x_continuous(labels = scales::label_comma()) +\n  labs(title = \"Distribution of Sale Price by Property Type\",\n       x = \"Sale Price (AUD)\",\n       y = \"Count\",\n       fill = \"Property Type\")\n\n\n\n\n\n\n\n\nPrice is right skewed, with a long tail of really expensive houses, and units sit way lower than houses. Trees handle skew and weird shapes like this fine since they just split the data into groups, so I’m leaving price as is."
+  },
+  {
+    "objectID": "index.html#splitting-the-data",
+    "href": "index.html#splitting-the-data",
+    "title": "Predicting Melbourne Housing Prices",
+    "section": "Splitting the data",
+    "text": "Splitting the data\nI’m splitting the data into a training set with 70% of the rows and a test set with the other 30%. All the tuning happens on the training set only. The test set gets held back until the very end so I have an honest check on how each model does on data it has never seen. Setting a seed makes the split the same every time I render.\n\nset.seed(558)\n\nmelb_split &lt;- initial_split(model_data, prop = 0.7)\nmelb_train &lt;- training(melb_split)\nmelb_test  &lt;- testing(melb_split)\n\ndim(melb_train)\n\n[1] 9506    7\n\ndim(melb_test)\n\n[1] 4074    7"
+  },
+  {
+    "objectID": "index.html#cross-validation-folds",
+    "href": "index.html#cross-validation-folds",
+    "title": "Predicting Melbourne Housing Prices",
+    "section": "Cross validation folds",
+    "text": "Cross validation folds\nTo pick tuning parameters I’m using 5 fold cross validation on the training set. The training data gets cut into 5 chunks. Each model gets fit 5 times, each time leaving out one chunk and predicting on it, then the 5 errors get averaged. That gives a much more stable estimate of how a setting will do on new data than a single split would.\n\nmelb_folds &lt;- vfold_cv(melb_train, v = 5)\n\nmelb_folds\n\n#  5-fold cross-validation \n# A tibble: 5 × 2\n  splits              id   \n  &lt;list&gt;              &lt;chr&gt;\n1 &lt;split [7604/1902]&gt; Fold1\n2 &lt;split [7605/1901]&gt; Fold2\n3 &lt;split [7605/1901]&gt; Fold3\n4 &lt;split [7605/1901]&gt; Fold4\n5 &lt;split [7605/1901]&gt; Fold5"
+  },
+  {
+    "objectID": "index.html#recipe",
+    "href": "index.html#recipe",
+    "title": "Predicting Melbourne Housing Prices",
+    "section": "Recipe",
+    "text": "Recipe\nBoth models use the same recipe. It says price is the response and the other 6 columns are predictors. The only step is turning the two categorical predictors into dummy variables. Trees don’t care about the scale of a predictor since they just look for a cutoff to split on, so I’m not normalizing anything.\n\nmelb_rec &lt;- recipe(price ~ ., data = melb_train) |&gt;\n  step_dummy(all_nominal_predictors())\n\nmelb_rec |&gt;\n  prep() |&gt;\n  bake(new_data = NULL) |&gt;\n  head()\n\n# A tibble: 6 × 8\n  rooms bathrooms distance land_size   price type_Townhouse type_Unit\n  &lt;dbl&gt;     &lt;dbl&gt;    &lt;dbl&gt;     &lt;dbl&gt;   &lt;dbl&gt;          &lt;dbl&gt;     &lt;dbl&gt;\n1     3         1     11.2       535  723000              0         0\n2     4         3     10.2       726 1680000              0         0\n3     5         5      9        2079 8000000              0         0\n4     4         1      8.4       329  710000              0         0\n5     3         2     13.6       160  650000              0         0\n6     2         1     10.5       418  615000              0         0\n# ℹ 1 more variable: region_group_Regional &lt;dbl&gt;"
+  },
+  {
+    "objectID": "index.html#choosing-a-metric",
+    "href": "index.html#choosing-a-metric",
+    "title": "Predicting Melbourne Housing Prices",
+    "section": "Choosing a metric",
+    "text": "Choosing a metric\nI’m using root mean squared error (RMSE) to compare models. RMSE is\n\\[RMSE = \\sqrt{\\frac{1}{n}\\sum_{i=1}^{n}(y_i - \\hat{y}_i)^2}\\]\nI picked it for a couple of reasons:\n\nIt’s in the same units as the response, so an RMSE of 300,000 just means the predictions are typically off by around $300,000. That’s easy to explain to anyone.\nSquaring the errors before averaging punishes big misses more than small ones. With house prices, being way off on an expensive house is a much bigger deal than being a little off on a cheap unit, so I want the metric to care about that.\nIt’s the standard metric for regression problems and it’s what we used throughout the course, so it lines up with how tune_grid() and last_fit() report results.\n\nI’ll still look at R squared alongside it, but RMSE is what decides the best model.\n\nmelb_metrics &lt;- metric_set(rmse, rsq)"
   }
 ]
